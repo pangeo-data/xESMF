@@ -69,6 +69,7 @@ on a grid with great-circle edges the ratio is 1):
         dsin = np.diff(np.sin(np.deg2rad(ds["lat_b"].values[:, 0])))
         return R**2 * dsin[:, None] * dlon[None, :]
 
+
     r_in = latlon_area(ds_in) / xe.util.cell_area(ds_in, earth_radius=6371.0).values
     r_out = latlon_area(ds_out) / xe.util.cell_area(ds_out, earth_radius=6371.0).values
     out = regridder(field * r_in) / r_out
