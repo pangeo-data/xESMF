@@ -1618,7 +1618,10 @@ class Regridder(BaseRegridder):
         # Record output grid and metadata
         lon_out, lat_out = _get_lon_lat(ds_out)
         if not isinstance(lon_out, DataArray):
-            if output_dims is not None:
+            if output_dims is not None and lon_out.ndim == 1 and not self.sequence_out:
+                lat_dim, lon_dim = output_dims
+                dims = [(lon_dim,), (lat_dim,)]
+            elif output_dims is not None:
                 dims = [output_dims, output_dims]
             elif lon_out.ndim == 2:
                 dims = [('y', 'x'), ('y', 'x')]
