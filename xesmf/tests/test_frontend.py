@@ -1729,6 +1729,25 @@ def test_input_output_dims():
     assert ds_result['x2'].shape == ds_out['x'].shape
 
 
+@pytest.mark.parametrize('output_dims', [None, ('y_out', 'x_out')])
+def test_rectilinear_dict_output_dims(output_dims):
+    source = {'lat': np.arange(3.0), 'lon': np.arange(4.0)}
+    target = {'lat': source['lat'][1:], 'lon': source['lon'][1:]}
+    source_values = xr.DataArray(np.arange(12.0).reshape(3, 4), dims=('y', 'x'))
+    kwargs = {} if output_dims is None else {'output_dims': output_dims}
+    regridder = xe.Regridder(source, target, 'nearest_s2d', input_dims=('y', 'x'), **kwargs)
+
+    result = regridder(source_values)
+
+    expected_dims = output_dims or ('lat', 'lon')
+    assert result.dims == expected_dims
+    assert result.lat.dims == expected_dims[:1]
+    assert result.lon.dims == expected_dims[1:]
+    assert_array_equal(result.lat.values, target['lat'])
+    assert_array_equal(result.lon.values, target['lon'])
+    assert_array_equal(result.values, source_values.values[1:, 1:])
+
+
 def test_weight_caching_bit_identical_and_repeatable():
     regridder = xe.Regridder(ds_in, ds_out, 'conservative')
     indata = ds_in['data4D'].values
