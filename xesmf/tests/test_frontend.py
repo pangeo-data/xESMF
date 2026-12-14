@@ -1813,3 +1813,15 @@ def test_dask_path_does_not_populate_weight_cache():
     indata = dask.array.from_array(ds_in['data4D'].values, chunks=(2, 2, -1, -1))
     regridder(indata).compute()
     assert getattr(regridder.weights.data, '_cache', None) is None
+
+
+def test_regridder_dictionary_mask():
+    lon = np.array([0.0, 1.0, 2.0])
+    lat = np.array([0.0, 1.0])
+    mask = np.array([[1, 0, 1], [1, 1, 0]])
+    grid = {'lon': lon, 'lat': lat, 'mask': mask}
+    labeled = xr.Dataset({'mask': (('lat', 'lon'), mask)}, coords={'lon': lon, 'lat': lat})
+    target = {'lon': lon, 'lat': lat}
+    actual = xe.Regridder(grid, target, 'bilinear')
+    expected = xe.Regridder(labeled, target, 'bilinear')
+    assert_array_equal(actual.weights.data.todense(), expected.weights.data.todense())
