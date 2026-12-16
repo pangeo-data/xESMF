@@ -513,7 +513,10 @@ def ds_to_ESMFgrid(ds, need_bounds=False, periodic=None, append=None):
 
     if 'mask' in ds:
         # Ensure mask has same dim order as coordinates, and then tranpose for F-order, as below
-        mask = np.asarray(ds['mask'].transpose(*reversed(dim_names)))
+        if dim_names is None:
+            mask = np.asarray(ds['mask']).T
+        else:
+            mask = np.asarray(ds['mask'].transpose(*reversed(dim_names)))
     else:
         mask = None
 
