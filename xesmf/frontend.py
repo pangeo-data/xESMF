@@ -1040,25 +1040,22 @@ class BaseRegridder(object):
             Defaults to False.
 
         skipna: bool, optional
-            Whether to skip missing values when regridding.
-            When set to False, an output value is masked when a single
-            input value is missing and no grid mask is provided.
-            When set to True, missing values do not contaminate the regridding
-            since only valid values are taken into account.
-            In this case, a given output point is set to NaN only if the ratio
-            of missing values exceeds the level set by `na_thres`:
-            for instance, when the center of a cell is computed linearly
-            from its four corners, one of which is missing, the output value
-            is set to NaN if `na_thres` is smaller than 0.25.
+            If False, a missing value in a contributing source cell propagates
+            to the output unless the grid mask excludes that cell. If True,
+            divide the weighted sum of valid values by the sum of their
+            weights. The output is set to NaN when the valid weight is
+            below the threshold described by `na_thres`.
 
         na_thres: float, optional
-            A value within the [0., 1.] interval that defines the maximum
-            ratio of missing grid points involved in the regrdding over which
-            the output value is set to NaN. For instance, if `na_thres` is set
-            to 0, the output value is NaN if a single NaN is found in the input
-            values that are used to compute the output value; similarly,
-            if `na_thres` is set to 1, all input values must be missing to
-            mask the output value.
+            A value in [0, 1]. For nonnegative weights that sum to one,
+            this is the maximum missing **weight**, not the fraction of
+            neighboring cells that are missing. For example, with weights
+            0.75 and 0.25 and `na_thres=0.5`, a missing first value masks
+            the output, whereas a missing second value does not.
+            The check compares the sum of valid weights to `1 - na_thres`
+            (with a small endpoint tolerance). It does not first divide by
+            the sum of all weights, for example at a partially covered
+            destination.
 
         output_chunks: dict or tuple, optional
             The desired chunks to have on the output along the spatial axes, if indata is a dask array.
