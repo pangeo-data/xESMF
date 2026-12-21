@@ -18,7 +18,6 @@ So it would be helpful to catch some common mistakes in Python level.
 import os
 from collections.abc import Sequence
 
-from .core import Mesh
 from .util import warn_f_contiguous
 
 try:
@@ -39,6 +38,8 @@ def esmf_regrid_build(  # noqa: C901
     extrap_num_levels=None,
     ignore_degenerate=None,
     vector_regrid=None,
+    source_mesh_loc=None,
+    dest_mesh_loc=None,
 ):
     """
     Create an ESMF.Regrid object, containing regridding weights.
@@ -49,7 +50,7 @@ def esmf_regrid_build(  # noqa: C901
         Source and destination grids.
 
         Should be the wrappers in :py:mod:`xESMF.core`,
-        instead of ESMPy's original API.
+        but ESMPy's original classes are also supported.
 
     method : str
         Regridding method. Options are
@@ -120,6 +121,15 @@ def esmf_regrid_build(  # noqa: C901
 
         Requires ESMPy 8.9.0 or newer.
 
+    source_mesh_loc, dest_mesh_loc : ESMF.MeshLoc, optional
+        Mesh location used when creating ESMF fields on mesh inputs. ``'face'``
+        and ``'element'`` create fields on mesh elements; ``'node'`` creates
+        fields on mesh nodes.
+
+        If not given and the source or dest is a :py:class:`xesmf.core.Mesh` object, it's `mesh_location`
+        property is used. Defaults to elements.
+
+
     Returns
     -------
     regrid : ESMF.Regrid object
@@ -172,11 +182,11 @@ def esmf_regrid_build(  # noqa: C901
 
     # conservative regridding needs cell corner information
     if method in ['conservative', 'conservative_2nd', 'conservative_normed']:
-        if not isinstance(sourcegrid, Mesh) and not sourcegrid.has_corners:
+        if not isinstance(sourcegrid, ESMF.Mesh) and not sourcegrid.has_corners:
             raise ValueError(
                 'source grid has no corner information. ' 'cannot use conservative regridding.'
             )
-        if not isinstance(destgrid, Mesh) and not destgrid.has_corners:
+        if not isinstance(destgrid, ESMF.Mesh) and not destgrid.has_corners:
             raise ValueError(
                 'destination grid has no corner information. ' 'cannot use conservative regridding.'
             )
@@ -190,12 +200,16 @@ def esmf_regrid_build(  # noqa: C901
     # ESMF.Regrid requires Field (Grid+data) as input, not just Grid.
     # Extra dimensions are specified when constructing the Field objects,
     # not when constructing the Regrid object later on.
-    if isinstance(sourcegrid, Mesh):
-        sourcefield = ESMF.Field(sourcegrid, meshloc=sourcegrid.mesh_location, ndbounds=extra_dims)
+    if isinstance(sourcegrid, ESMF.Mesh):
+        if source_mesh_loc is None and hasattr(sourcegrid, 'mesh_location'):
+            source_mesh_loc = sourcegrid.mesh_location
+        sourcefield = ESMF.Field(sourcegrid, meshloc=source_mesh_loc, ndbounds=extra_dims)
     else:
         sourcefield = ESMF.Field(sourcegrid, ndbounds=extra_dims)
-    if isinstance(destgrid, Mesh):
-        destfield = ESMF.Field(destgrid, meshloc=destgrid.mesh_location, ndbounds=extra_dims)
+    if isinstance(destgrid, ESMF.Mesh):
+        if dest_mesh_loc is None and hasattr(destgrid, 'mesh_location'):
+            dest_mesh_loc = destgrid.mesh_location
+        destfield = ESMF.Field(destgrid, meshloc=dest_mesh_loc, ndbounds=extra_dims)
     else:
         destfield = ESMF.Field(destgrid, ndbounds=extra_dims)
 

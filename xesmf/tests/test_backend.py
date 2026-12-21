@@ -168,7 +168,6 @@ def test_esmf_build_bilinear_mesh_to_grid():
         mesh_face_node_connectivity,
         mesh_face_lon,
         mesh_face_lat,
-        mesh_location='face',
         fill_value=mesh_fill_value,
     )
     grid = Grid.from_coords(lon_out.T, lat_out.T)
@@ -194,12 +193,11 @@ def test_esmf_build_bilinear_node_mesh_to_grid():
         mesh_face_node_connectivity,
         mesh_face_lon,
         mesh_face_lat,
-        mesh_location='node',
         fill_value=mesh_fill_value,
     )
     grid = Grid.from_coords(lon_out.T, lat_out.T)
 
-    regrid = esmf_regrid_build(mesh, grid, 'bilinear')
+    regrid = esmf_regrid_build(mesh, grid, 'bilinear', source_mesh_loc=ESMF.MeshLoc.NODE)
 
     assert regrid.srcfield.grid is mesh
     assert regrid.srcfield.data.size == mesh_node_lon.size
@@ -218,7 +216,6 @@ def test_esmf_build_bilinear_mesh_xyz_to_grid():
         mesh_face_x,
         mesh_face_y,
         mesh_face_z,
-        mesh_location='face',
         fill_value=mesh_fill_value,
     )
     grid = Grid.from_coords(lon_out.T, lat_out.T)
@@ -401,7 +398,6 @@ def test_esmf_mesh_from_ugrid():
         mesh_face_node_connectivity,
         mesh_face_lon,
         mesh_face_lat,
-        mesh_location='face',
         fill_value=mesh_fill_value,
     )
 
@@ -421,7 +417,6 @@ def test_esmf_mesh_from_ugrid_xyz():
         mesh_face_x,
         mesh_face_y,
         mesh_face_z,
-        mesh_location='face',
         fill_value=mesh_fill_value,
     )
 

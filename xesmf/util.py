@@ -111,7 +111,7 @@ def cell_area(ds, earth_radius=None):
     """
     from .core import Grid  # noqa
 
-    grid, names = Grid.from_xarray(ds, need_bounds=True)
+    grid, dim_names = Grid.from_xarray(ds, need_bounds=True)
     field = ESMF.Field(grid)
     field.get_area()  # compute area
 
@@ -123,7 +123,7 @@ def cell_area(ds, earth_radius=None):
     # Wrap in xarray
     area = xr.DataArray(
         area,
-        dims=names,
+        dims=dim_names,
         attrs={
             'units': 'sr',
             'standard_name': 'cell_area',
@@ -190,3 +190,36 @@ def _rename_dataset(ds, sequence, dims, suffix):
     else:
         ds = ds.rename({f'y{suffix}': dims[0], f'x{suffix}': dims[1]})
     return ds
+
+
+# Moved deprecated functions
+
+
+def cf_grid_2d(*args, **kwargs):
+    warnings.warn(
+        '`cf_grid_2d` has been moved to `xesmf.testing` and will be removed from `util` in a future release. Please update your code.',
+        FutureWarning,
+    )
+    from .testing import cf_grid_2d
+
+    return cf_grid_2d(*args, **kwargs)
+
+
+def grid_2d(*args, **kwargs):
+    warnings.warn(
+        '`grid_2d` has been moved to `xesmf.testing` and will be removed from `util` in a future release. Please update your code.',
+        FutureWarning,
+    )
+    from .testing import grid_2d
+
+    return grid_2d(*args, **kwargs)
+
+
+def grid_global(*args, **kwargs):
+    warnings.warn(
+        '`grid_global` has been moved to `xesmf.testing` and will be removed from `util` in a future release. Please update your code.',
+        FutureWarning,
+    )
+    from .testing import grid_global
+
+    return grid_global(*args, **kwargs)
