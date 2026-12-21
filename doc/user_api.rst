@@ -13,14 +13,17 @@ Regridder
     :special-members: __init__
 
 
-util
-====
+Grids, Locstreams and Meshes
+============================
 
-.. automodule:: xesmf.util
+.. automodule:: xesmf.core
     :members:
 
-data
-====
 
-.. automodule:: xesmf.data
+Helpers and testing
+===================
+
+.. autofunction:: xesmf.util.cell_area
+
+.. automodule:: xesmf.testing
     :members:

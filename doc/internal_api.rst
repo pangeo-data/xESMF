@@ -18,3 +18,10 @@ smm
 
 .. automodule:: xesmf.smm
     :members:
+
+util
+====
+
+.. automodule:: xesmf.util
+    :members:
+    :exclude-members: cell_area
