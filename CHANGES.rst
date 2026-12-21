@@ -3,6 +3,11 @@ What's new
 
 Unreleased
 ----------
+* Major refactor of the interface between `xESMF` and `ESMpy`. By `Pascal Bourgault <https://github.com/aulemahal>_`.
+  - xESMF's ``Grid``, ``LocStream`` and ``Mesh`` objects move from ``xesmf.backend`` to new ``xesmf.core``.
+  - All Grid, Mesh and LocStream creation functions in ``xesmf.frontend`` moved to the objects in ``xesmf.core``, mostly as class and static methods.
+  - In all cases, the ``from_xarray`` class method takes a Dataset as input to create the object as well as return the spatial dimension names.
+  - Helpers in ``xesmf.data`` and ``xesmf.util`` moved to ``xesmf.testing``, but some functionality was left with future warnings.
 * Documented which cell areas ``conservative`` regridding conserves on latitude-longitude grids, and how to conserve true-area integrals instead (:issue:`499`).
   By `Ash Pera <https://github.com/pera-noaa>`_.
 * Bounds inferred for rectilinear grids with points on the poles (e.g. ERA5, NCEP) are now clipped to [-90, 90]. Previously the polar cells extended past the poles and conservative regridding returned wrong values in the polar rows (:issue:`497`).
