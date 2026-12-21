@@ -21,22 +21,24 @@ except ImportError:
     import ESMF
 
 import xesmf as xe
-from xesmf.frontend import as_2d_mesh
+import xesmf.testing
+from xesmf.backend import esmf_regrid_build
+from xesmf.core import Grid, LocStream, Mesh
 
 dask_schedulers = ['threaded_scheduler', 'processes_scheduler', 'distributed_scheduler']
 pytestmark = pytest.mark.filterwarnings('ignore:Input array is not C_CONTIGUOUS')
 
 # same test data as test_backend.py, but here we can use xarray DataSet
-ds_in = xe.util.grid_global(20, 12)
+ds_in = xe.testing.grid_global(20, 12)
 ds_in.lat.attrs['standard_name'] = 'latitude'
 ds_in.lon.attrs['standard_name'] = 'longitude'
-ds_out = xe.util.grid_global(15, 9)
+ds_out = xe.testing.grid_global(15, 9)
 
 horiz_shape_in = ds_in['lon'].shape
 horiz_shape_out = ds_out['lon'].shape
 
-ds_in['data'] = xe.data.wave_smooth(ds_in['lon'], ds_in['lat'])
-ds_out['data_ref'] = xe.data.wave_smooth(ds_out['lon'], ds_out['lat'])
+ds_in['data'] = xe.testing.wave_smooth(ds_in['lon'], ds_in['lat'])
+ds_out['data_ref'] = xe.testing.wave_smooth(ds_out['lon'], ds_out['lat'])
 
 # 4D data to test broadcasting, increasing linearly with time and lev
 ds_in.coords['time'] = np.arange(7) + 1
@@ -152,7 +154,7 @@ ds_mesh = xr.Dataset(
 
 ds_mesh['data'] = (
     'n_face',
-    xe.data.wave_smooth(ds_mesh['face_lon'], ds_mesh['face_lat']).data,
+    xe.testing.wave_smooth(ds_mesh['face_lon'], ds_mesh['face_lat']).data,
 )
 ds_mesh['data'].attrs.update(
     location='face',
@@ -162,7 +164,7 @@ ds_mesh['data'].attrs.update(
 # synthetic node data
 ds_mesh['node_data'] = (
     'n_node',
-    xe.data.wave_smooth(ds_mesh['node_lon'], ds_mesh['node_lat']).data,
+    xe.testing.wave_smooth(ds_mesh['node_lon'], ds_mesh['node_lat']).data,
 )
 # to check auto mesh detection
 ds_mesh['node_data'].attrs.update(
@@ -214,16 +216,16 @@ def test_as_2d_mesh():
     # 2D grid should not change
     lon2d = ds_in['lon'].values
     lat2d = ds_in['lat'].values
-    assert_equal((lon2d, lat2d), as_2d_mesh(lon2d, lat2d))
+    assert_equal((lon2d, lat2d), Grid.as_2d_mesh(lon2d, lat2d))
 
     # 1D grid should become 2D
     lon1d = lon2d[0, :]
     lat1d = lat2d[:, 0]
-    assert_equal((lon2d, lat2d), as_2d_mesh(lon1d, lat1d))
+    assert_equal((lon2d, lat2d), Grid.as_2d_mesh(lon1d, lat1d))
 
     # mix of 1D and 2D should fail
     with pytest.raises(ValueError):
-        as_2d_mesh(lon1d, lat2d)
+        Grid.as_2d_mesh(lon1d, lat2d)
 
 
 # 'patch' is too slow to test
@@ -381,8 +383,8 @@ def test_regridder_w():
     averager = xe.SpatialAverager(ds_in, [p])
     assert averager.w.shape == (1,) + ds_in.lon.shape
 
-    ds_in_cf = xe.util.grid_global(15, 15, cf=True)
-    ds_out_cf = xe.util.grid_global(30, 30, cf=True)
+    ds_in_cf = xe.testing.grid_global(15, 15, cf=True)
+    ds_out_cf = xe.testing.grid_global(30, 30, cf=True)
 
     regridder_cf = xe.Regridder(ds_in_cf, ds_out_cf, method='bilinear')
     w_cf = regridder_cf.w
@@ -397,16 +399,14 @@ def test_regridder_w():
 @pytest.mark.skipif(not ESMF.api.constants._ESMF_PIO, reason='ESMF without parallel I/O')
 @pytest.mark.parametrize('unmapped_to_nan', [True, False])
 def test_to_netcdf(tmp_path, unmapped_to_nan):
-    from xesmf.backend import Grid, esmf_regrid_build
-
     # Let the frontend write the weights to disk
     xfn = tmp_path / 'ESMF_weights.nc'
     method = 'bilinear'
     regridder = xe.Regridder(ds_in, ds_out, method, unmapped_to_nan=unmapped_to_nan)
     regridder.to_netcdf(filename=xfn)
 
-    grid_in = Grid.from_xarray(ds_in['lon'].values.T, ds_in['lat'].values.T)
-    grid_out = Grid.from_xarray(ds_out['lon'].values.T, ds_out['lat'].values.T)
+    grid_in = Grid.from_coords(ds_in['lon'].values.T, ds_in['lat'].values.T)
+    grid_out = Grid.from_coords(ds_out['lon'].values.T, ds_out['lat'].values.T)
 
     # Let the ESMPy backend write the weights to disk
     efn = tmp_path / 'weights.nc'
@@ -466,8 +466,8 @@ def test_conservative_2nd_regridder_builds_and_reuses_weights(tmp_path):
 
 
 def test_conservative_2nd_preserves_area_weighted_integral_unlike_smooth_interpolation():
-    grid_in = xe.util.grid_global(20, 15)
-    grid_out = xe.util.grid_global(4, 4)
+    grid_in = xe.testing.grid_global(20, 15)
+    grid_out = xe.testing.grid_global(4, 4)
     field_in = _smooth_integral_field(grid_in)
 
     regridder = xe.Regridder(grid_in, grid_out, 'conservative_2nd')
@@ -481,8 +481,8 @@ def test_conservative_2nd_preserves_area_weighted_integral_unlike_smooth_interpo
 
 
 def test_conservative_2nd_has_lower_smooth_field_rmse_than_first_order():
-    grid_coarse = xe.util.grid_global(20, 15)
-    grid_fine = xe.util.grid_global(4, 4)
+    grid_coarse = xe.testing.grid_global(20, 15)
+    grid_fine = xe.testing.grid_global(4, 4)
     field_coarse = _smooth_integral_field(grid_coarse)
     field_fine_ref = _smooth_integral_field(grid_fine)
 
@@ -578,8 +578,8 @@ def test_global_grid_duplicated_seam():
 
 @pytest.mark.parametrize('method', ['bilinear', 'conservative', 'nearest_s2d'])
 def test_no_periodic_warning(method):
-    regional = xe.util.grid_2d(-20, 40, 2, 30, 60, 2)
-    target = xe.util.grid_2d(-10, 30, 1, 35, 55, 1)
+    regional = xe.testing.grid_2d(-20, 40, 2, 30, 60, 2)
+    target = xe.testing.grid_2d(-10, 30, 1, 35, 55, 1)
     with warnings.catch_warnings():
         warnings.simplefilter('error')
         xe.Regridder(regional, target, method)
@@ -665,7 +665,7 @@ def test_conservative_infer_bounds_pole_centred_grid(res):
             'lon': ('lon', lon, {'standard_name': 'longitude', 'units': 'degrees_east'}),
         },
     )
-    ds_out = xe.util.grid_global(1, 1, cf=True)
+    ds_out = xe.testing.grid_global(1, 1, cf=True)
     out = xe.Regridder(ds, ds_out, 'conservative', periodic=True)(ds['data'])
     assert_allclose(out, 280.0, rtol=1e-6)
 
@@ -1028,10 +1028,10 @@ def test_para_weight_gen():
     assert all(regridder.w.data.data == para_regridder.w.data.data)
 
     # Should work with a rectilinear version too (where dims == coords)
-    ds_in_cf = xe.util.cf_grid_2d(-90, 90, 20, -45, 45, 12)
-    ds_out_cf = xe.util.cf_grid_2d(-90, 90, 15, -45, 45, 9)
-    ds_in_cf['data'] = xe.data.wave_smooth(ds_in_cf['lon'], ds_in_cf['lat'])
-    ds_out_cf['data_ref'] = xe.data.wave_smooth(ds_out_cf['lon'], ds_out_cf['lat']).chunk(
+    ds_in_cf = xe.testing.cf_grid_2d(-90, 90, 20, -45, 45, 12)
+    ds_out_cf = xe.testing.cf_grid_2d(-90, 90, 15, -45, 45, 9)
+    ds_in_cf['data'] = xe.testing.wave_smooth(ds_in_cf['lon'], ds_in_cf['lat'])
+    ds_out_cf['data_ref'] = xe.testing.wave_smooth(ds_out_cf['lon'], ds_out_cf['lat']).chunk(
         {'lat': 5, 'lon': 5}
     )
 
@@ -1180,63 +1180,40 @@ def test_regrid_dataset_from_locstream():
     regridder(ds_locs)
 
 
-def test_ds_to_ESMFlocstream():
-    from xesmf.frontend import ds_to_ESMFlocstream
-
-    locstream, shape, names = ds_to_ESMFlocstream(ds_locs)
+def test_LocStream_from_xarray():
+    locstream, names = LocStream.from_xarray(ds_locs)
     assert isinstance(locstream, ESMF.LocStream)
-    assert shape == (
-        1,
-        4,
-    )
+    assert locstream.get_shape() == (4, 1)
     assert names == ('locations',)
     with pytest.raises(ValueError):
-        locstream, shape, names = ds_to_ESMFlocstream(ds_in)
+        locstream, names = LocStream.from_xarray(ds_in)
     ds_bogus = ds_in.copy()
     ds_bogus['lon'] = ds_locs['lon']
     with pytest.raises(ValueError):
-        locstream, shape, names = ds_to_ESMFlocstream(ds_bogus)
+        locstream, names = LocStream.from_xarray(ds_bogus)
 
 
-def test_ds_to_ESMFmesh():
+def test_Mesh_from_xarray():
     # Mesh explicit path test
-    from xesmf.frontend import ds_to_ESMFmesh
-
-    try:
-        import esmpy as ESMF
-    except ImportError:
-        import ESMF
-
-    mesh, shape, names = ds_to_ESMFmesh(ds_mesh)
+    mesh, names = Mesh.from_xarray(ds_mesh)
 
     assert isinstance(mesh, ESMF.Mesh)
-    assert shape == (1, ds_mesh.sizes['n_face'])
+    assert mesh.get_shape() == (ds_mesh.sizes['n_face'], 1)
     assert names == ('n_face',)
 
     mesh.destroy()
 
 
-def test_ds_to_ESMFmesh_node_location():
-    from xesmf.frontend import ds_to_ESMFmesh
-
-    mesh, shape, names = ds_to_ESMFmesh(ds_mesh, mesh_location='node')
-
-    assert isinstance(mesh, ESMF.Mesh)
-    assert shape == (1, ds_mesh.sizes['n_node'])
+def test_Mesh_from_xarray_node_location():
+    mesh, names = Mesh.from_xarray(ds_mesh, mesh_location='node')
+    assert mesh.get_shape() == (ds_mesh.sizes['n_node'], 1)
     assert names == ('n_node',)
 
     mesh.destroy()
 
 
-def test_ds_to_ESMFmesh_with_ugrid_topology():
+def test_Mesh_from_xarray_with_ugrid_topology():
     # Test ugrid topology
-    from xesmf.frontend import ds_to_ESMFmesh
-
-    try:
-        import esmpy as ESMF
-    except ImportError:
-        import ESMF
-
     ds_mesh_topology = ds_mesh.rename(
         {
             'node_lon': 'mesh_node_x',
@@ -1257,10 +1234,9 @@ def test_ds_to_ESMFmesh_with_ugrid_topology():
         },
     )
 
-    mesh, shape, names = ds_to_ESMFmesh(ds_mesh_topology)
+    mesh, names = Mesh.from_xarray(ds_mesh_topology)
 
-    assert isinstance(mesh, ESMF.Mesh)
-    assert shape == (1, ds_mesh_topology.sizes['n_face'])
+    assert mesh.get_shape() == (ds_mesh_topology.sizes['n_face'], 1)
     assert names == ('n_face',)
 
     mesh.destroy()
@@ -1273,11 +1249,9 @@ def test_ds_to_ESMFmesh_with_ugrid_topology():
         ('mesh_node_x missing_node_y', 'missing node coordinate variables'),
     ],
 )
-def test_ds_to_ESMFmesh_with_invalid_ugrid_topology(node_coordinates, match):
+def test_Mesh_from_xarray_with_invalid_ugrid_topology(node_coordinates, match):
     """This test covers both when topology info is missing(node coordinates) and
     when it's provided with wrong values"""
-    from xesmf.frontend import ds_to_ESMFmesh
-
     ds_mesh_topology = ds_mesh.rename(
         {
             'node_lon': 'mesh_node_x',
@@ -1300,20 +1274,13 @@ def test_ds_to_ESMFmesh_with_invalid_ugrid_topology(node_coordinates, match):
     ds_mesh_topology['mesh'] = xr.DataArray(data=0, attrs=attrs)
 
     with pytest.raises(ValueError, match=match):
-        ds_to_ESMFmesh(ds_mesh_topology)
+        Mesh.from_xarray(ds_mesh_topology)
 
 
-def test_ds_to_ESMFmesh_overrides_with_invalid_topology():
+def test_Mesh_from_xarray_overrides_with_invalid_topology():
     """If explicit mesh variables are present in the dataset, invalid mesh_topology
     metadata should not prevent mesh construction. Connectivity with
     1-based indexing should also be accepted when start_index=1 is provided."""
-    from xesmf.frontend import ds_to_ESMFmesh
-
-    try:
-        import esmpy as ESMF
-    except ImportError:
-        import ESMF
-
     ds = ds_mesh.copy()
 
     fill_value = ds['face_node_connectivity'].attrs.get('_FillValue', -1)
@@ -1340,40 +1307,24 @@ def test_ds_to_ESMFmesh_overrides_with_invalid_topology():
         },
     )
 
-    mesh, shape, names = ds_to_ESMFmesh(ds)
+    mesh, names = Mesh.from_xarray(ds)
 
-    assert isinstance(mesh, ESMF.Mesh)
-    assert shape == (1, ds.sizes['n_face'])
+    assert mesh.get_shape() == (ds.sizes['n_face'], 1)
     assert names == ('n_face',)
 
     mesh.destroy()
 
 
-def test_ds_to_ESMFmesh_with_xyz():
-    from xesmf.frontend import ds_to_ESMFmesh
+def test_Mesh_from_xarray_with_xyz():
+    mesh, names = Mesh.from_xarray(ds_mesh_xyz)
 
-    try:
-        import esmpy as ESMF
-    except ImportError:
-        import ESMF
-
-    mesh, shape, names = ds_to_ESMFmesh(ds_mesh_xyz)
-
-    assert isinstance(mesh, ESMF.Mesh)
-    assert shape == (1, ds_mesh_xyz.sizes['n_face'])
+    assert mesh.get_shape() == (ds_mesh_xyz.sizes['n_face'], 1)
     assert names == ('n_face',)
 
     mesh.destroy()
 
 
-def test_ds_to_ESMFmesh_with_xyz_ugrid_topology():
-    from xesmf.frontend import ds_to_ESMFmesh
-
-    try:
-        import esmpy as ESMF
-    except ImportError:
-        import ESMF
-
+def test_Mesh_from_xarray_with_xyz_ugrid_topology():
     ds_mesh_xyz_topology = ds_mesh_xyz.rename(
         {
             'node_x': 'mesh_node_x',
@@ -1396,10 +1347,9 @@ def test_ds_to_ESMFmesh_with_xyz_ugrid_topology():
         },
     )
 
-    mesh, shape, names = ds_to_ESMFmesh(ds_mesh_xyz_topology)
+    mesh, names = Mesh.from_xarray(ds_mesh_xyz_topology)
 
-    assert isinstance(mesh, ESMF.Mesh)
-    assert shape == (1, ds_mesh_xyz_topology.sizes['n_face'])
+    assert mesh.get_shape() == (ds_mesh_xyz_topology.sizes['n_face'], 1)
     assert names == ('n_face',)
 
     mesh.destroy()
@@ -1437,7 +1387,7 @@ def test_spatial_averager_with_zonal_region():
     polys = segmentize(polys, 0.9)
 
     # Create field of ones on a global grid
-    ds = xe.util.grid_global(20, 12, cf=True)
+    ds = xe.testing.grid_global(20, 12, cf=True)
     ds['a'] = xr.DataArray(
         np.ones((ds.lon.size, ds.lat.size)),
         coords={'lat': ds.lat, 'lon': ds.lon},
@@ -1454,10 +1404,10 @@ def test_compare_weights_from_poly_and_grid():
         'cf_xarray', minversion='0.10.9', reason='cf-xarray 0.10.8 broken for singleton coordinates'
     )
     # Global grid
-    ds = xe.util.grid_global(20, 12, cf=True)
+    ds = xe.testing.grid_global(20, 12, cf=True)
 
     # A single destination tile
-    tile = xe.util.cf_grid_2d(-40, -80, -40, 0, -80, -80)
+    tile = xe.testing.cf_grid_2d(-40, -80, -40, 0, -80, -80)
     ds['a'] = xr.DataArray(
         np.ones((ds.lon.size, ds.lat.size)),
         coords={'lat': ds.lat, 'lon': ds.lon},
@@ -1485,19 +1435,6 @@ def test_compare_weights_from_poly_and_grid():
     ds['wp'] = (('lat', 'lon'), wp)
     # i.e. weights are larger for a cell closer to the equator, considering two completely covered cells
     assert ds.wg.sel(lon=-70, lat=-60) > ds.wg.sel(lon=-70, lat=-72)
-
-
-def test_polys_to_ESMFmesh():
-    from xesmf.frontend import polys_to_ESMFmesh
-
-    # No overlap but multi + holes
-    with warnings.catch_warnings(record=True) as rec:
-        mesh, shape = polys_to_ESMFmesh([polys[1], polys[2], polys[4]])
-
-    assert isinstance(mesh, ESMF.Mesh)
-    assert shape == (1, 4)
-    assert len(rec) == 1
-    assert 'Some passed polygons have holes' in rec[0].message.args[0]
 
 
 @pytest.mark.parametrize(
@@ -1611,14 +1548,14 @@ def test_post_mask_source_exceptions():
             'lon': (['location'], np.linspace(-180, 180, 5)),
         }
     )
-    ds_dst = xe.util.grid_global(5, 5)
+    ds_dst = xe.testing.grid_global(5, 5)
     with pytest.raises(ValueError, match="post_mask_source='domain_edge' is only supported.*"):
         xe.Regridder(
             ds_src, ds_dst, 'nearest_s2d', post_mask_source='domain_edge', locstream_in=True
         )
 
     # Not using an array-like should give an exception
-    ds_src = xe.util.grid_global(10, 10)
+    ds_src = xe.testing.grid_global(10, 10)
 
     class NotArrayLike:
         def __array__(self, dtype=None):
@@ -1640,8 +1577,8 @@ def test_post_mask_source_exceptions():
 
 def test_post_mask_source_parallel_mode():
     # Create source and destination grids
-    ds_src = xe.util.grid_global(10, 10)
-    ds_dst = xe.util.grid_global(15, 15)
+    ds_src = xe.testing.grid_global(10, 10)
+    ds_dst = xe.testing.grid_global(15, 15)
 
     # Chunk destination data to enable parallel mode
     mask = np.ones((12, 24))
@@ -1688,13 +1625,13 @@ def test_locstream_input_grid_output_with_target_mask_applied():
     )
 
     # Create Grid output with target mask (3x3 grid)
-    ds_out = xe.util.cf_grid_2d(0, 10, 10.0 / 3.0, 0, 5, 5.0 / 3.0)
+    ds_out = xe.testing.cf_grid_2d(0, 10, 10.0 / 3.0, 0, 5, 5.0 / 3.0)
     target_mask_2d = np.ones((3, 3), dtype=bool)
     target_mask_2d[-1, :] = False
     ds_out['target_mask'] = xr.DataArray(target_mask_2d, dims=['lat', 'lon'])
 
     # Create Grid output with target mask (3x3 grid)
-    ds_out = xe.util.cf_grid_2d(0, 10, 10.0 / 3.0, 0, 5, 5.0 / 3.0)
+    ds_out = xe.testing.cf_grid_2d(0, 10, 10.0 / 3.0, 0, 5, 5.0 / 3.0)
     target_mask_2d = np.ones((3, 3), dtype=bool)
     target_mask_2d[-1, :] = False
     ds_out['mask'] = xr.DataArray(target_mask_2d, dims=['lat', 'lon'])

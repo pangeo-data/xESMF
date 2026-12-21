@@ -51,8 +51,8 @@ def test_mask_source_indices():
 def test_gen_mask_from_weights():
     """testing creating mask out of weight matrix Nans"""
     # Create input and output Dataset
-    ds_in = xe.util.grid_2d(20, 40, 1, 20, 30, 1)
-    ds_out = xe.util.grid_2d(20, 40, 2, 20, 30, 2)
+    ds_in = xe.testing.grid_2d(20, 40, 1, 20, 30, 1)
+    ds_out = xe.testing.grid_2d(20, 40, 2, 20, 30, 2)
 
     # Create random mask for ds_out
     mask = np.random.randint(low=0, high=2, size=(5, 10), dtype=np.int32)
