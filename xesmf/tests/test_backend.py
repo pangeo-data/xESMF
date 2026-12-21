@@ -11,38 +11,31 @@ import xarray as xr
 from numpy.testing import assert_almost_equal, assert_equal
 
 import xesmf as xe
-from xesmf.backend import (
-    Grid,
-    LocStream,
-    Mesh,
-    add_corner,
-    esmf_regrid_apply,
-    esmf_regrid_build,
-    esmf_regrid_finalize,
-    warn_f_contiguous,
-    warn_lat_range,
-)
+import xesmf.testing
+from xesmf.backend import esmf_regrid_apply, esmf_regrid_build, esmf_regrid_finalize
+from xesmf.core import Grid, LocStream, Mesh
 from xesmf.smm import apply_weights, read_weights
+from xesmf.util import warn_f_contiguous, warn_lat_range
 
 # We use pure numpy arrays to test backend
 # xarray DataSet is only used at the very beginning as a quick way to make data
 coord_names = ['lon', 'lat', 'lon_b', 'lat_b']
 
-ds_in = xe.util.grid_global(20, 12)
+ds_in = xe.testing.grid_global(20, 12)
 lon_in, lat_in, lon_b_in, lat_b_in = [ds_in[name].values for name in coord_names]
 
-ds_out = xe.util.grid_global(15, 9)
+ds_out = xe.testing.grid_global(15, 9)
 lon_out, lat_out, lon_b_out, lat_b_out = [ds_out[name].values for name in coord_names]
 
 # shortcut to test a single grid
 lon, lat, lon_b, lat_b = [lon_in, lat_in, lon_b_in, lat_b_in]
 
 # input test data
-ds_in['data'] = xe.data.wave_smooth(ds_in['lon'], ds_in['lat'])
+ds_in['data'] = xe.testing.wave_smooth(ds_in['lon'], ds_in['lat'])
 data_in = ds_in['data'].values
 
 # reference output data, calculated analytically
-ds_out['data_ref'] = xe.data.wave_smooth(ds_out['lon'], ds_out['lat'])
+ds_out['data_ref'] = xe.testing.wave_smooth(ds_out['lon'], ds_out['lat'])
 data_ref = ds_out['data_ref'].values
 
 # 4D data to test broadcasting, increasing linearly with time and lev
@@ -108,12 +101,12 @@ def test_warn_f_on_array():
 def test_warn_f_on_grid():
     # should throw a warning if not passing transpose
     with pytest.warns(UserWarning):
-        Grid.from_xarray(lon, lat)
+        Grid.from_coords(lon, lat)
 
 
 def test_warn_lat_range():
     # latitude goes to -100 (invalid value)
-    ds_temp = xe.util.grid_2d(-180, 180, 10, -100, 90, 5)
+    ds_temp = xe.testing.grid_2d(-180, 180, 10, -100, 90, 5)
     with pytest.warns(UserWarning):
         warn_lat_range(ds_temp['lat'].values)
     with pytest.warns(UserWarning):
@@ -123,7 +116,7 @@ def test_warn_lat_range():
 def test_esmf_grid_with_corner():
     # only center coordinate, no corners
     # remember to pass transpose (F-ordered) to backend
-    grid = Grid.from_xarray(lon.T, lat.T)
+    grid = Grid.from_coords(lon.T, lat.T)
 
     # make sure coordinate values agree
     assert_equal(grid.coords[0][0], lon.T)
@@ -139,7 +132,7 @@ def test_esmf_grid_with_corner():
     assert_equal(grid.lower_bounds[0], np.array([0, 0]))
 
     # now add corner information
-    add_corner(grid, lon_b.T, lat_b.T)
+    grid.add_corner(lon_b.T, lat_b.T)
 
     # coordinate values
     assert_equal(grid.coords[3][0], lon_b.T)
@@ -154,8 +147,8 @@ def test_esmf_grid_with_corner():
 
 
 def test_esmf_build_bilinear():
-    grid_in = Grid.from_xarray(lon_in.T, lat_in.T)
-    grid_out = Grid.from_xarray(lon_out.T, lat_out.T)
+    grid_in = Grid.from_coords(lon_in.T, lat_in.T)
+    grid_out = Grid.from_coords(lon_out.T, lat_out.T)
 
     regrid = esmf_regrid_build(grid_in, grid_out, 'bilinear')
     assert regrid.unmapped_action is ESMF.UnmappedAction.IGNORE
@@ -177,7 +170,7 @@ def test_esmf_build_bilinear_mesh_to_grid():
         mesh_face_lat,
         fill_value=mesh_fill_value,
     )
-    grid = Grid.from_xarray(lon_out.T, lat_out.T)
+    grid = Grid.from_coords(lon_out.T, lat_out.T)
 
     regrid = esmf_regrid_build(mesh, grid, 'bilinear')
 
@@ -202,14 +195,9 @@ def test_esmf_build_bilinear_node_mesh_to_grid():
         mesh_face_lat,
         fill_value=mesh_fill_value,
     )
-    grid = Grid.from_xarray(lon_out.T, lat_out.T)
+    grid = Grid.from_coords(lon_out.T, lat_out.T)
 
-    regrid = esmf_regrid_build(
-        mesh,
-        grid,
-        'bilinear',
-        source_mesh_loc='node',
-    )
+    regrid = esmf_regrid_build(mesh, grid, 'bilinear', source_mesh_loc=ESMF.MeshLoc.NODE)
 
     assert regrid.srcfield.grid is mesh
     assert regrid.srcfield.data.size == mesh_node_lon.size
@@ -230,7 +218,7 @@ def test_esmf_build_bilinear_mesh_xyz_to_grid():
         mesh_face_z,
         fill_value=mesh_fill_value,
     )
-    grid = Grid.from_xarray(lon_out.T, lat_out.T)
+    grid = Grid.from_coords(lon_out.T, lat_out.T)
 
     regrid = esmf_regrid_build(mesh, grid, 'bilinear')
 
@@ -244,8 +232,8 @@ def test_esmf_build_bilinear_mesh_xyz_to_grid():
 
 
 def test_esmf_extrapolation():
-    grid_in = Grid.from_xarray(lon_in.T, lat_in.T)
-    grid_out = Grid.from_xarray(lon_out.T, lat_out.T)
+    grid_in = Grid.from_coords(lon_in.T, lat_in.T)
+    grid_out = Grid.from_coords(lon_out.T, lat_out.T)
 
     regrid = esmf_regrid_build(grid_in, grid_out, 'bilinear')
     data_out_esmpy = esmf_regrid_apply(regrid, data_in.T).T
@@ -266,8 +254,8 @@ def test_esmf_extrapolation():
 
 
 def test_esmf_extrapolation_creep_fill():
-    grid_in = Grid.from_xarray(lon_in.T, lat_in.T)
-    grid_out = Grid.from_xarray(lon_out.T, lat_out.T)
+    grid_in = Grid.from_coords(lon_in.T, lat_in.T)
+    grid_out = Grid.from_coords(lon_out.T, lat_out.T)
 
     regrid_no_extrap = esmf_regrid_build(grid_in, grid_out, 'bilinear')
     data_out_no_extrap = esmf_regrid_apply(regrid_no_extrap, data_in.T).T
@@ -300,16 +288,16 @@ def test_regrid():
     # TODO: possible to break this long test into smaller tests?
     # not easy due to strong dependencies.
 
-    grid_in = Grid.from_xarray(lon_in.T, lat_in.T)
-    grid_out = Grid.from_xarray(lon_out.T, lat_out.T)
+    grid_in = Grid.from_coords(lon_in.T, lat_in.T)
+    grid_out = Grid.from_coords(lon_out.T, lat_out.T)
 
     # no corner info yet, should not be able to use conservative
     with pytest.raises(ValueError):
         esmf_regrid_build(grid_in, grid_out, 'conservative')
 
     # now add corners
-    add_corner(grid_in, lon_b_in.T, lat_b_in.T)
-    add_corner(grid_out, lon_b_out.T, lat_b_out.T)
+    grid_in.add_corner(lon_b_in.T, lat_b_in.T)
+    grid_out.add_corner(lon_b_out.T, lat_b_out.T)
 
     # also write to file for regridding within xesmf
     filename = 'test_weights.nc'
@@ -350,8 +338,8 @@ def test_regrid():
 
 def test_regrid_periodic_wrong():
     # not using periodic grid
-    grid_in = Grid.from_xarray(lon_in.T, lat_in.T)
-    grid_out = Grid.from_xarray(lon_out.T, lat_out.T)
+    grid_in = Grid.from_coords(lon_in.T, lat_in.T)
+    grid_out = Grid.from_coords(lon_out.T, lat_out.T)
 
     assert grid_in.num_peri_dims == 0
     assert grid_in.periodic_dim is None
@@ -368,8 +356,8 @@ def test_regrid_periodic_wrong():
 
 def test_regrid_periodic_correct():
     # only need to specific periodic for input grid
-    grid_in = Grid.from_xarray(lon_in.T, lat_in.T, periodic=True)
-    grid_out = Grid.from_xarray(lon_out.T, lat_out.T)
+    grid_in = Grid.from_coords(lon_in.T, lat_in.T, periodic=True)
+    grid_out = Grid.from_coords(lon_out.T, lat_out.T)
 
     assert grid_in.num_peri_dims == 1
     assert grid_in.periodic_dim == 0  # the first axis, longitude
@@ -387,18 +375,18 @@ def test_esmf_locstream():
     lon = np.arange(5)
     lat = np.arange(5)
 
-    ls = LocStream.from_xarray(lon, lat)
+    ls = LocStream.from_coords(lon, lat)
     assert isinstance(ls, ESMF.LocStream)
 
     lon2d, lat2d = np.meshgrid(lon, lat)
     with pytest.raises(ValueError):
-        ls = LocStream.from_xarray(lon2d, lat2d)
+        ls = LocStream.from_coords(lon2d, lat2d)
     with pytest.raises(ValueError):
-        ls = LocStream.from_xarray(lon, lat2d)
+        ls = LocStream.from_coords(lon, lat2d)
     with pytest.raises(ValueError):
-        ls = LocStream.from_xarray(lon2d, lat)
+        ls = LocStream.from_coords(lon2d, lat)
 
-    grid_in = Grid.from_xarray(lon_in.T, lat_in.T, periodic=True)
+    grid_in = Grid.from_coords(lon_in.T, lat_in.T, periodic=True)
     esmf_regrid_build(grid_in, ls, 'bilinear')
     esmf_regrid_build(ls, grid_in, 'nearest_s2d')
 
@@ -443,8 +431,8 @@ def test_esmf_mesh_from_ugrid_xyz():
 def test_read_weights(tmp_path):
     fn = tmp_path / 'weights.nc'
 
-    grid_in = Grid.from_xarray(lon_in.T, lat_in.T)
-    grid_out = Grid.from_xarray(lon_out.T, lat_out.T)
+    grid_in = Grid.from_coords(lon_in.T, lat_in.T)
+    grid_out = Grid.from_coords(lon_out.T, lat_out.T)
 
     regrid_memory = esmf_regrid_build(grid_in, grid_out, method='bilinear')
     esmf_regrid_build(grid_in, grid_out, method='bilinear', filename=str(fn))
@@ -484,8 +472,8 @@ def test_read_weights(tmp_path):
 
 
 def test_vector_regrid():
-    grid_in = Grid.from_xarray(lon_in.T, lat_in.T)
-    grid_out = Grid.from_xarray(lon_out.T, lat_out.T)
+    grid_in = Grid.from_coords(lon_in.T, lat_in.T)
+    grid_out = Grid.from_coords(lon_out.T, lat_out.T)
     data_in_vec = np.stack(
         [np.cos(data_in) * np.sign(lat_in), np.sin(data_in) * np.sign(lon_in)], axis=0
     )
@@ -511,20 +499,3 @@ def test_vector_regrid():
 
     esmf_regrid_finalize(regrid_vec)
     esmf_regrid_finalize(regrid_nonvec)
-
-
-def test_deprecated():
-    from xesmf.backend import esmf_grid, esmf_locstream
-
-    lon = np.arange(5)
-    lat = np.arange(5)
-    gr = Grid.from_xarray(lon_in.T, lat_in.T)
-    ls = LocStream.from_xarray(lon, lat)
-
-    with pytest.warns(DeprecationWarning):
-        np.testing.assert_allclose(gr.coords[0], esmf_grid(lon_in.T, lat_in.T).coords[0])
-
-    with pytest.warns(DeprecationWarning):
-        out = dict(esmf_locstream(lon, lat).items())
-        for key, val in ls.items():
-            np.testing.assert_array_equal(val, out[key])

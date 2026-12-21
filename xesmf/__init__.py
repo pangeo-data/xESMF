@@ -1,6 +1,6 @@
 # flake8: noqa
 
-from . import data, util
+from . import util
 from .frontend import Regridder, SpatialAverager
 
 try:

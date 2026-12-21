@@ -11,7 +11,8 @@ import xarray as xr
 from shapely.geometry import LineString
 from xarray import DataArray, Dataset
 
-from .backend import Grid, LocStream, Mesh, add_corner, esmf_regrid_build, esmf_regrid_finalize
+from .backend import esmf_regrid_build, esmf_regrid_finalize
+from .core import Grid, LocStream, Mesh
 from .smm import (
     _combine_weight_multipoly,
     _parse_coords_and_values,
@@ -26,9 +27,9 @@ from .util import (
     LAT_CF_ATTRS,
     LON_CF_ATTRS,
     _get_edge_indices_2d,
+    _get_lon_lat,
     _rename_dataset,
     _unname_dataset,
-    split_polygons_and_holes,
 )
 
 try:
@@ -53,34 +54,6 @@ def subset_regridder(
         ds_in, ds_out, method, locstream_in, locstream_out, periodic, parallel=False, **kwargs
     )
     return regridder.w
-
-
-def as_2d_mesh(lon, lat):
-    if (lon.ndim, lat.ndim) == (2, 2):
-        assert lon.shape == lat.shape, 'lon and lat should have same shape'
-    elif (lon.ndim, lat.ndim) == (1, 1):
-        lon, lat = np.meshgrid(lon, lat)
-    else:
-        raise ValueError('lon and lat should be both 1D or 2D')
-
-    return lon, lat
-
-
-def _get_lon_lat(ds):
-    """Return lon and lat extracted from ds."""
-    if ('lat' in ds and 'lon' in ds) or ('lat' in ds.coords and 'lon' in ds.coords):
-        # Old way.
-        return ds['lon'], ds['lat']
-    # else : cf-xarray way
-    try:
-        lon = ds.cf['longitude']
-        lat = ds.cf['latitude']
-    except (KeyError, AttributeError, ValueError):
-        # KeyError if cfxr doesn't detect the coords
-        # AttributeError if ds is a dict
-        raise ValueError('dataset must include lon/lat or be CF-compliant')
-
-    return lon, lat
 
 
 def _check_global_longitude(ds, periodic, method):
@@ -137,554 +110,6 @@ def _check_global_longitude(ds, periodic, method):
         )
 
 
-def _get_lon_lat_bounds(ds):
-    """Return bounds of lon and lat extracted from ds."""
-    if 'lat_b' in ds and 'lon_b' in ds:
-        # Old way.
-        return ds['lon_b'], ds['lat_b']
-    # else : cf-xarray way
-    if 'longitude' not in ds.cf.coordinates:
-        # If we are here, _get_lon_lat() didn't fail, thus we should be able to guess the coords.
-        ds = ds.cf.guess_coord_axis()
-    try:
-        lon_bnds = ds.cf.get_bounds('longitude')
-        lat_bnds = ds.cf.get_bounds('latitude')
-    except KeyError:  # bounds are not already present
-        if ds.cf['longitude'].ndim > 1:
-            # We cannot infer 2D bounds, raise KeyError as custom "lon_b" is missing.
-            raise KeyError('lon_b')
-        lon_name = ds.cf['longitude'].name
-        lat_name = ds.cf['latitude'].name
-        ds = ds.cf.add_bounds([lon_name, lat_name])
-        lon_bnds = ds.cf.get_bounds('longitude')
-        # Inferred bounds of cells centred on the poles extend past +/-90 degrees,
-        # which corrupts the conservative weights of the polar cells. Clip them.
-        lat_bnds = ds.cf.get_bounds('latitude').clip(-90, 90)
-
-    # Convert from CF bounds to xESMF bounds.
-    # order=None is because we don't want to assume the dimension order for 2D bounds.
-    lon_b = cfxr.bounds_to_vertices(lon_bnds, ds.cf.get_bounds_dim_name('longitude'), order=None)
-    lat_b = cfxr.bounds_to_vertices(lat_bnds, ds.cf.get_bounds_dim_name('latitude'), order=None)
-    return lon_b, lat_b
-
-
-def _get_ugrid_topology(ds):
-    """Return the UGRID mesh topology variable extracted from ds, if present."""
-    for name in ds:
-        var = ds[name]
-        if getattr(var, 'attrs', {}).get('cf_role') == 'mesh_topology':
-            return var
-    return None
-
-
-def _get_node_coords(ds):
-    """Return node coordinate type and node coordinates extracted from ds."""
-    if hasattr(ds, 'uxgrid'):
-        if all(hasattr(ds.uxgrid, name) for name in ('node_lon', 'node_lat')):
-            return 'latlon', (ds.uxgrid.node_lon, ds.uxgrid.node_lat)
-
-        if all(hasattr(ds.uxgrid, name) for name in ('node_x', 'node_y', 'node_z')):
-            return 'xyz', (ds.uxgrid.node_x, ds.uxgrid.node_y, ds.uxgrid.node_z)
-
-    if ('node_lon' in ds and 'node_lat' in ds) or (
-        'node_lon' in ds.coords and 'node_lat' in ds.coords
-    ):
-        return 'latlon', (ds['node_lon'], ds['node_lat'])
-
-    if ('node_x' in ds and 'node_y' in ds and 'node_z' in ds) or (
-        'node_x' in ds.coords and 'node_y' in ds.coords and 'node_z' in ds.coords
-    ):
-        return 'xyz', (ds['node_x'], ds['node_y'], ds['node_z'])
-
-    topology = _get_ugrid_topology(ds)
-    if topology is not None:
-        node_coordinates = topology.attrs.get('node_coordinates')
-        if node_coordinates is None:
-            raise ValueError('mesh topology variable must define node_coordinates')
-
-        coord_names = node_coordinates.split()
-        if len(coord_names) == 2:
-            try:
-                return 'latlon', (ds[coord_names[0]], ds[coord_names[1]])
-            except KeyError as err:
-                raise ValueError(
-                    'mesh topology variable points to missing node coordinate variables'
-                ) from err
-
-        if len(coord_names) == 3:
-            try:
-                return 'xyz', (ds[coord_names[0]], ds[coord_names[1]], ds[coord_names[2]])
-            except KeyError as err:
-                raise ValueError(
-                    'mesh topology variable points to missing node coordinate variables'
-                ) from err
-
-        raise ValueError('mesh topology variable must define two or three node_coordinates')
-
-    raise ValueError(
-        'dataset must include node_lon/node_lat, node_x/node_y/node_z, ' 'or UGRID node_coordinates'
-    )
-
-
-def _get_face_coords(ds):
-    """Return face coordinate type and face coordinates extracted from ds."""
-    if hasattr(ds, 'uxgrid'):
-        if all(hasattr(ds.uxgrid, name) for name in ('face_lon', 'face_lat')):
-            return 'latlon', (ds.uxgrid.face_lon, ds.uxgrid.face_lat)
-
-        if all(hasattr(ds.uxgrid, name) for name in ('face_x', 'face_y', 'face_z')):
-            return 'xyz', (ds.uxgrid.face_x, ds.uxgrid.face_y, ds.uxgrid.face_z)
-
-    if ('face_lon' in ds and 'face_lat' in ds) or (
-        'face_lon' in ds.coords and 'face_lat' in ds.coords
-    ):
-        return 'latlon', (ds['face_lon'], ds['face_lat'])
-
-    if ('face_x' in ds and 'face_y' in ds and 'face_z' in ds) or (
-        'face_x' in ds.coords and 'face_y' in ds.coords and 'face_z' in ds.coords
-    ):
-        return 'xyz', (ds['face_x'], ds['face_y'], ds['face_z'])
-
-    topology = _get_ugrid_topology(ds)
-    if topology is not None:
-        face_coordinates = topology.attrs.get('face_coordinates')
-        if face_coordinates is None:
-            raise ValueError('mesh topology variable must define face_coordinates')
-
-        coord_names = face_coordinates.split()
-        if len(coord_names) == 2:
-            try:
-                return 'latlon', (ds[coord_names[0]], ds[coord_names[1]])
-            except KeyError as err:
-                raise ValueError(
-                    'mesh topology variable points to missing face coordinate variables'
-                ) from err
-
-        if len(coord_names) == 3:
-            try:
-                return 'xyz', (ds[coord_names[0]], ds[coord_names[1]], ds[coord_names[2]])
-            except KeyError as err:
-                raise ValueError(
-                    'mesh topology variable points to missing face coordinate variables'
-                ) from err
-
-        raise ValueError('mesh topology variable must define two or three face_coordinates')
-
-    raise ValueError(
-        'dataset must include face_lon/face_lat, face_x/face_y/face_z, ' 'or UGRID face_coordinates'
-    )
-
-
-def _get_face_node_connectivity(ds):
-    """Return face-node connectivity and related metadata extracted from ds."""
-    if hasattr(ds, 'uxgrid') and hasattr(ds.uxgrid, 'face_node_connectivity'):
-        face_node_connectivity = ds.uxgrid.face_node_connectivity
-        fill_value = getattr(face_node_connectivity, 'attrs', {}).get('_FillValue', -1)
-        start_index = getattr(face_node_connectivity, 'attrs', {}).get('start_index', None)
-        return face_node_connectivity, fill_value, start_index
-
-    if 'face_node_connectivity' in ds:
-        face_node_connectivity = ds['face_node_connectivity']
-    else:
-        topology = _get_ugrid_topology(ds)
-        if topology is not None:
-            connectivity_name = topology.attrs.get('face_node_connectivity')
-            if connectivity_name is None:
-                raise ValueError('mesh topology variable must define face_node_connectivity')
-
-            try:
-                face_node_connectivity = ds[connectivity_name]
-            except KeyError as err:
-                raise ValueError(
-                    'mesh topology variable points to missing face-node connectivity variable'
-                ) from err
-        else:
-            raise ValueError(
-                'dataset must include face_node_connectivity or UGRID face_node_connectivity metadata'
-            )
-
-    fill_value = getattr(face_node_connectivity, 'attrs', {}).get('_FillValue', -1)
-    start_index = getattr(face_node_connectivity, 'attrs', {}).get('start_index', None)
-
-    return face_node_connectivity, fill_value, start_index
-
-
-def _normalize_mesh_location(mesh_location):
-    """Return the canonical frontend mesh location name."""
-    if mesh_location is None:
-        raise ValueError("mesh_location must be 'auto', 'face', 'element', or 'node'")
-
-    mesh_location = mesh_location.lower()
-    if mesh_location == 'element':
-        return 'face'
-    if mesh_location in ('face', 'node'):
-        return mesh_location
-
-    raise ValueError("mesh_location must be one of 'face', 'element', or 'node'")
-
-
-def _infer_mesh_location(ds):
-    """Infer whether mesh input data is located on nodes or faces.
-
-    Inference first uses UGRID-style ``location`` attributes on data variables.
-    If those are absent, variables are classified by whether their dimensions
-    match the mesh node or face coordinate dimensions. Mesh topology and
-    connectivity variables are ignored.
-    """
-    if not isinstance(ds, (DataArray, Dataset)):
-        raise ValueError(
-            'mesh_location cannot be inferred from this input; ' 'pass mesh_location explicitly'
-        )
-
-    # to skip the connectivity
-    connectivity = _get_face_node_connectivity(ds)[0]
-    connectivity_name = getattr(connectivity, 'name', None)
-
-    node_coords = _get_node_coords(ds)[1]
-    face_coords = _get_face_coords(ds)[1]
-
-    node_dims = set(_get_coord_dim_names(node_coords) or ())
-    face_dims = set(_get_coord_dim_names(face_coords) or ())
-
-    if isinstance(ds, DataArray):
-        variables = [(ds.name, ds)]
-    else:
-        variables = ds.data_vars.items()
-    locations = set()
-
-    for name, var in variables:
-        cf_role = var.attrs.get('cf_role', '')
-
-        # Ignore mesh topology and connectivity variables.
-        if (
-            name == connectivity_name
-            or cf_role == 'mesh_topology'
-            or cf_role.endswith('_connectivity')
-        ):
-            continue
-
-        location = var.attrs.get('location')
-
-        if location is not None:
-            locations.add(_normalize_mesh_location(location))
-            continue
-
-        var_dims = set(var.dims)
-        uses_node_dim = bool(var_dims & node_dims)
-        uses_face_dim = bool(var_dims & face_dims)
-
-        if uses_node_dim and not uses_face_dim:
-            locations.add('node')
-        elif uses_face_dim and not uses_node_dim:
-            locations.add('face')
-
-    if len(locations) == 1:
-        return locations.pop()
-
-    if not locations:
-        raise ValueError(
-            'mesh_location could not be inferred from metadata or dimensions; '
-            'pass mesh_location explicitly'
-        )
-
-    raise ValueError(
-        'multiple mesh locations found in the input dataset; ' 'pass mesh_location explicitly'
-    )
-
-
-def _get_coord_dim_names(coords):
-    """Return coordinate dimension names when coordinates are xarray objects."""
-    first = coords[0]
-    if hasattr(first, 'dims'):
-        return first.dims
-    return None
-
-
-def _resolve_start_index(face_node_connectivity, fill_value, start_index, node_coords):
-    """Resolve a reliable start_index from connectivity values and metadata.
-
-    The returned value is either 0 or 1. If metadata is missing, the start index is
-    inferred from the valid connectivity range. If metadata is present but
-    inconsistent with the connectivity values, this function warns and falls back
-    to the indexing convention implied by the values when possible.
-    """
-
-    conn = np.asarray(face_node_connectivity)
-    valid = conn != fill_value
-    valid_conn = conn[valid]
-
-    if valid_conn.size == 0:
-        raise ValueError('face_node_connectivity contains no valid entries')
-
-    node_sizes = {np.asarray(coord).size for coord in node_coords}
-    if len(node_sizes) != 1:
-        raise ValueError('node coordinate arrays must have the same size')
-    n_nodes = node_sizes.pop()
-
-    min_idx = valid_conn.min()
-    max_idx = valid_conn.max()
-
-    fits_zero_based = min_idx >= 0 and max_idx < n_nodes
-    fits_one_based = min_idx >= 1 and max_idx <= n_nodes
-
-    if start_index is not None:
-        start_index = int(start_index)
-
-        if start_index not in (0, 1):
-            raise ValueError('face_node_connectivity start_index must be 0 or 1')
-
-        if start_index == 0 and fits_zero_based:
-            return 0
-
-        if start_index == 1 and fits_one_based:
-            return 1
-
-        if fits_zero_based and not fits_one_based:
-            warnings.warn(
-                'face_node_connectivity start_index metadata is inconsistent with '
-                'the connectivity values; falling back to inferred start_index=0'
-            )
-            return 0
-
-        if fits_one_based and not fits_zero_based:
-            warnings.warn(
-                'face_node_connectivity start_index metadata is inconsistent with '
-                'the connectivity values; falling back to inferred start_index=1'
-            )
-            return 1
-
-        raise ValueError(
-            'face_node_connectivity start_index metadata is inconsistent with '
-            'the connectivity values'
-        )
-
-    if fits_zero_based and not fits_one_based:
-        return 0
-
-    if fits_one_based and not fits_zero_based:
-        return 1
-
-    if fits_zero_based and fits_one_based:
-        return 0 if min_idx == 0 else 1
-
-    raise ValueError('face_node_connectivity contains out-of-range node indices')
-
-
-def ds_to_ESMFgrid(ds, need_bounds=False, periodic=None, append=None):
-    """
-    Convert xarray DataSet or dictionary to ESMF.Grid object.
-
-    Parameters
-    ----------
-    ds : xarray DataSet or dictionary
-        Contains variables ``lon``, ``lat``,
-        and optionally ``lon_b``, ``lat_b`` if need_bounds=True.
-
-        Shape should be ``(n_lat, n_lon)`` or ``(n_y, n_x)``,
-        as normal C or Python ordering. Will be then tranposed to F-ordered.
-
-    need_bounds : bool, optional
-        Need cell boundary values?
-
-    periodic : bool, optional
-        Periodic in longitude?
-
-    Returns
-    -------
-    grid
-        ESMF.Grid object
-    shape
-        Shape of the grid
-    dim_names
-        Dimension names of the grid
-
-    """
-    # use np.asarray(dr) instead of dr.values, so it also works for dictionary
-
-    lon, lat = _get_lon_lat(ds)
-    if hasattr(lon, 'dims'):
-        if lon.ndim == 1:
-            dim_names = lat.dims + lon.dims
-        else:
-            dim_names = lon.dims
-    else:
-        dim_names = None
-    lon, lat = as_2d_mesh(np.asarray(lon), np.asarray(lat))
-
-    if 'mask' in ds:
-        # Ensure mask has same dim order as coordinates, and then tranpose for F-order, as below
-        if dim_names is None:
-            mask = np.asarray(ds['mask']).T
-        else:
-            mask = np.asarray(ds['mask'].transpose(*reversed(dim_names)))
-    else:
-        mask = None
-
-    # tranpose the arrays so they become Fortran-ordered
-    grid = Grid.from_xarray(lon.T, lat.T, periodic=periodic, mask=mask)
-
-    if need_bounds:
-        lon_b, lat_b = _get_lon_lat_bounds(ds)
-        lon_b, lat_b = as_2d_mesh(np.asarray(lon_b), np.asarray(lat_b))
-        add_corner(grid, lon_b.T, lat_b.T)
-
-    return grid, lon.shape, dim_names
-
-
-def ds_to_ESMFlocstream(ds):
-    """
-    Convert xarray DataSet or dictionary to ESMF.LocStream object.
-
-    Parameters
-    ----------
-    ds : xarray DataSet or dictionary
-        Contains variables ``lon``, ``lat``.
-
-    Returns
-    -------
-    locstream : ESMF.LocStream object
-
-    """
-
-    lon, lat = _get_lon_lat(ds)
-    if hasattr(lon, 'dims'):
-        dim_names = lon.dims
-    else:
-        dim_names = None
-    lon, lat = np.asarray(lon), np.asarray(lat)
-
-    if len(lon.shape) > 1:
-        raise ValueError('lon can only be 1d')
-    if len(lat.shape) > 1:
-        raise ValueError('lat can only be 1d')
-
-    assert lon.shape == lat.shape
-
-    locstream = LocStream.from_xarray(lon, lat)
-
-    return locstream, (1,) + lon.shape, dim_names
-
-
-def ds_to_ESMFmesh(ds, mesh_location='face'):
-    """
-    Convert an xarray Dataset or dictionary to an ESMF.Mesh object.
-
-    The input may describe mesh coordinates explicitly using
-    ``node_lon``/``node_lat``, ``face_lon``/``face_lat``, and
-    ``face_node_connectivity`` variables, or through UGRID-style mesh topology
-    metadata. For topology-driven discovery, the dataset must include a variable
-    with ``cf_role="mesh_topology"`` and attributes pointing to
-    ``node_coordinates``, ``face_coordinates``, and ``face_node_connectivity``.
-
-    Both spherical lon/lat coordinates and Cartesian xyz coordinates are
-    supported. Homogeneous coordinate modes are required: node and face
-    coordinates must both be lon/lat or both be xyz. The face-node connectivity
-    array may define ``_FillValue`` for padded entries and ``start_index`` for
-    0-based or 1-based indexing.
-
-    ``mesh_location`` controls the location of the data field represented by the
-    returned shape and dimension names. Face-centered data uses mesh elements and
-    returns a shape of ``(1, n_face)``. Node-centered data uses mesh nodes and
-    returns a shape of ``(1, n_node)``.
-
-    Parameters
-    ----------
-    ds : xarray Dataset or dict-like
-        Dataset containing mesh coordinates and face-node connectivity.
-    mesh_location : {'face', 'element', 'node'}, optional
-        Location of the data field on the mesh. ``'face'`` and ``'element'`` are
-        equivalent and refer to mesh elements. Defaults to ``'face'``.
-
-    Returns
-    -------
-    mesh
-        ESMF.Mesh object.
-    shape
-        Mesh shape at ``mesh_location`` as ``(1, n_face)`` or ``(1, n_node)``.
-    dim_names
-        Dimension names of the coordinates at ``mesh_location``.
-    """
-
-    mesh_location = _normalize_mesh_location(mesh_location)
-    node_coord_type, node_coords = _get_node_coords(ds)
-    face_coord_type, face_coords = _get_face_coords(ds)
-    face_node_connectivity, fill_value, start_index = _get_face_node_connectivity(ds)
-    start_index = _resolve_start_index(
-        face_node_connectivity,
-        fill_value,
-        start_index,
-        node_coords,
-    )
-    location_coords = node_coords if mesh_location == 'node' else face_coords
-    dim_names = _get_coord_dim_names(location_coords)
-
-    if node_coord_type == 'latlon' and face_coord_type == 'latlon':
-        node_lon, node_lat = node_coords
-        face_lon, face_lat = face_coords
-
-        mesh = Mesh.from_ugrid(
-            np.asarray(node_lon),
-            np.asarray(node_lat),
-            np.asarray(face_node_connectivity),
-            np.asarray(face_lon),
-            np.asarray(face_lat),
-            fill_value=fill_value,
-            start_index=start_index,
-        )
-
-        size = np.asarray(node_lon if mesh_location == 'node' else face_lon).size
-        return mesh, (1, size), dim_names
-
-    if node_coord_type == 'xyz' and face_coord_type == 'xyz':
-        node_x, node_y, node_z = node_coords
-        face_x, face_y, face_z = face_coords
-
-        mesh = Mesh.from_ugrid_xyz(
-            np.asarray(node_x),
-            np.asarray(node_y),
-            np.asarray(node_z),
-            np.asarray(face_node_connectivity),
-            np.asarray(face_x),
-            np.asarray(face_y),
-            np.asarray(face_z),
-            fill_value=fill_value,
-            start_index=start_index,
-        )
-
-        size = np.asarray(node_x if mesh_location == 'node' else face_x).size
-        return mesh, (1, size), dim_names
-
-    raise ValueError(
-        'mesh input currently supports only homogeneous lat/lon or xyz node and face coordinates'
-    )
-
-
-def polys_to_ESMFmesh(polys):
-    """
-    Convert a sequence of shapely Polygons to a ESMF.Mesh object.
-
-    MultiPolygons are split in their polygon parts and holes are ignored.
-
-    Parameters
-    ----------
-    polys : sequence of shapely Polygon or MultiPolygon
-
-    Returns
-    -------
-    exterior : ESMF.Mesh
-        A mesh where elements are the exterior rings of the polygons
-    tuple
-        The shape of the mesh : (1, N_elements)
-
-    """
-    ext, holes, _, _ = split_polygons_and_holes(polys)
-    if len(holes) > 0:
-        warnings.warn(
-            'Some passed polygons have holes, those are not represented in the returned Mesh.'
-        )
-    return Mesh.from_polygons(ext), (1, len(ext))
-
-
 class BaseRegridder(object):
     def __init__(
         self,
@@ -704,8 +129,6 @@ class BaseRegridder(object):
         unmapped_to_nan=False,
         parallel=False,
         post_mask_source=None,
-        source_mesh_loc=None,
-        dest_mesh_loc=None,
     ):
         """
         Base xESMF regridding class supporting ESMF objects: `Grid`, `Mesh` and `LocStream`.
@@ -827,11 +250,6 @@ class BaseRegridder(object):
 
             Default is ``None``, meaning no post-weight-generation source grid cell masking is applied.
 
-        source_mesh_loc, dest_mesh_loc : {'face', 'element', 'node'} or ESMF.MeshLoc, optional
-            Mesh location used for input or output ESMF.Mesh objects. ``'face'``
-            and ``'element'`` refer to mesh elements; ``'node'`` refers to mesh
-            nodes. Defaults to elements when omitted.
-
         Returns
         -------
         baseregridder : xESMF BaseRegridder object
@@ -847,8 +265,6 @@ class BaseRegridder(object):
         self.periodic = getattr(grid_in, 'periodic_dim', None) is not None
         self.sequence_in = isinstance(grid_in, (LocStream, Mesh))
         self.sequence_out = isinstance(grid_out, (LocStream, Mesh))
-        self.source_mesh_loc = source_mesh_loc
-        self.dest_mesh_loc = dest_mesh_loc
 
         if input_dims is not None and len(input_dims) != int(not self.sequence_in) + 1:
             raise ValueError(f'Wrong number of dimension names in `input_dims` ({len(input_dims)}.')
@@ -862,15 +278,8 @@ class BaseRegridder(object):
 
         # record grid shape information
         # We need to invert Grid shapes to respect xESMF's convention (y, x).
-        if isinstance(grid_in, Mesh):
-            self.shape_in = grid_in.get_shape(source_mesh_loc)[::-1]
-        else:
-            self.shape_in = grid_in.get_shape()[::-1]
-
-        if isinstance(grid_out, Mesh):
-            self.shape_out = grid_out.get_shape(dest_mesh_loc)[::-1]
-        else:
-            self.shape_out = grid_out.get_shape()[::-1]
+        self.shape_in = grid_in.get_shape()[::-1]
+        self.shape_out = grid_out.get_shape()[::-1]
         self.n_in = self.shape_in[0] * self.shape_in[1]
         self.n_out = self.shape_out[0] * self.shape_out[1]
 
@@ -1006,8 +415,6 @@ class BaseRegridder(object):
             extrap_num_src_pnts=self.extrap_num_src_pnts,
             extrap_num_levels=self.extrap_num_levels,
             ignore_degenerate=self.ignore_degenerate,
-            source_mesh_loc=self.source_mesh_loc,
-            dest_mesh_loc=self.dest_mesh_loc,
         )
 
         w = regrid.get_weights_dict(deep_copy=True)
@@ -1420,7 +827,7 @@ class Regridder(BaseRegridder):
             structured grid or locstream. Mesh input supports source data located
             on mesh faces or mesh nodes. The input dataset may use explicit mesh
             variable names or UGRID-style topology metadata, as described by
-            ``ds_to_ESMFmesh``.
+            ``Mesh.from_xarray``.
 
             Supported methods for mesh input are ``"bilinear"``, ``"patch"``,
             ``"nearest_s2d"``, and ``"nearest_d2s"``. Conservative methods are not
@@ -1579,22 +986,18 @@ class Regridder(BaseRegridder):
 
         # Construct ESMF grid, with some shape checking
         if locstream_in:
-            grid_in, shape_in, input_dims = ds_to_ESMFlocstream(ds_in)
+            grid_in, input_dims = LocStream.from_xarray(ds_in)
         elif mesh_in:
-            if mesh_location is None or mesh_location == 'auto':
-                mesh_location = _infer_mesh_location(ds_in)
-            else:
-                mesh_location = _normalize_mesh_location(mesh_location)
-            grid_in, shape_in, input_dims = ds_to_ESMFmesh(ds_in, mesh_location=mesh_location)
+            grid_in, input_dims = Mesh.from_xarray(ds_in, mesh_location=mesh_location)
         else:
             _check_global_longitude(ds_in, periodic, method)
-            grid_in, shape_in, input_dims = ds_to_ESMFgrid(
+            grid_in, input_dims = Grid.from_xarray(
                 ds_in, need_bounds=need_bounds, periodic=periodic
             )
         if locstream_out:
-            grid_out, shape_out, output_dims = ds_to_ESMFlocstream(ds_out)
+            grid_out, output_dims = LocStream.from_xarray(ds_out)
         else:
-            grid_out, shape_out, output_dims = ds_to_ESMFgrid(ds_out, need_bounds=need_bounds)
+            grid_out, output_dims = Grid.from_xarray(ds_out, need_bounds=need_bounds)
 
         # Add input/output dims if included in kwargs
         if 'input_dims' in kwargs:
@@ -1610,7 +1013,6 @@ class Regridder(BaseRegridder):
             input_dims=input_dims,
             output_dims=output_dims,
             parallel=parallel,
-            source_mesh_loc=mesh_location if mesh_in else None,
             **kwargs,
         )
 
@@ -1900,7 +1302,7 @@ class SpatialAverager(BaseRegridder):
         if isinstance(ds_in, xr.DataArray):
             ds_in = ds_in._to_temp_dataset()
 
-        grid_in, shape_in, input_dims = ds_to_ESMFgrid(ds_in, need_bounds=True, periodic=periodic)
+        grid_in, input_dims = Grid.from_xarray(ds_in, need_bounds=True, periodic=periodic)
 
         # Create an output locstream so that the regridder knows the output shape and coords.
         # Latitude and longitude coordinates are the polygon centroid.
@@ -1919,10 +1321,10 @@ class SpatialAverager(BaseRegridder):
         self._lon_out = np.asarray([c[0][0] for c in poly_centers])
         self._lat_out = np.asarray([c[1][0] for c in poly_centers])
 
-        # We put names 'lon' and 'lat' so ds_to_ESMFlocstream finds them easily.
+        # We put names 'lon' and 'lat' so LocStream.from_xarray finds them easily.
         # _lon_out_name and _lat_out_name are used on the output anyway.
         ds_out = {'lon': self._lon_out, 'lat': self._lat_out}
-        locstream_out, shape_out, _ = ds_to_ESMFlocstream(ds_out)
+        locstream_out, _ = LocStream.from_xarray(ds_out)
 
         # BaseRegridder with custom-computed weights and dummy out grid
         super().__init__(
@@ -1943,7 +1345,7 @@ class SpatialAverager(BaseRegridder):
     @staticmethod
     def _check_polys_length(polys, threshold=1):
         # Check length of polys segments, issue warning if too long
-        check_polys, check_holes, _, _ = split_polygons_and_holes(polys)
+        check_polys, check_holes, _, _ = Mesh._split_polygons_and_holes(polys)
         check_polys.extend(check_holes)
         poly_segments = []
         for check_poly in check_polys:
@@ -1997,7 +1399,7 @@ class SpatialAverager(BaseRegridder):
         # Explode geometries into a flat list of polygon exteriors and interiors.
         # Keep track of original geometry index.
         # The convention used here is to list the exteriors first and then the interiors.
-        exteriors, interiors, i_ext, i_int = split_polygons_and_holes(self.polys)
+        exteriors, interiors, i_ext, i_int = Mesh._split_polygons_and_holes(self.polys)
         geom_indices = np.array(i_ext + i_int)
 
         # Create mesh from external polygons (positive contribution)
