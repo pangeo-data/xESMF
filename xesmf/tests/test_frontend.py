@@ -590,6 +590,26 @@ def test_no_periodic_warning(method):
             xe.Regridder(ds_in, ds_out, method)
 
 
+@pytest.mark.parametrize('mask_dim_order', [None, ('j', 'i'), ('i', 'j')])
+def test_periodic_transposed_rectilinear_2d_coords(mask_dim_order):
+    lon, lat = np.meshgrid(np.arange(30, 360, 60), [-60.0, 0.0, 60.0])
+    src = xr.Dataset(coords={'lon': (('j', 'i'), lon), 'lat': (('j', 'i'), lat)})
+    if mask_dim_order:
+        mask = xr.ones_like(src.lon, dtype='int32')
+        mask[0, 0] = 0
+        src['mask'] = mask.transpose(*mask_dim_order)
+    dst = xr.Dataset(coords={'lon': ('lon', [0.0, 60.0, 120.0]), 'lat': ('lat', [-15.0, 15.0])})
+    field = 280.0 + np.cos(np.deg2rad(src.lon)) + np.sin(np.deg2rad(src.lat))
+    expected = xe.Regridder(src, dst, 'bilinear', periodic=True)(field)
+    transposed = src.assign_coords(lon=src.lon.T, lat=src.lat.T)
+    regridder = xe.Regridder(transposed, dst, 'bilinear', periodic=True)
+    actual = regridder(field)
+    assert regridder.in_horiz_dims == ('i', 'j')
+    assert regridder.shape_in == (6, 3)
+    xr.testing.assert_allclose(actual, expected, atol=1e-12, rtol=0)
+    assert actual.sel(lon=0.0, lat=15.0).item() > 0
+
+
 def ds_2d_to_1d(ds):
     ds_temp = ds.reset_coords()
     ds_1d = xr.merge([ds_temp['lon'][0, :], ds_temp['lat'][:, 0]])
