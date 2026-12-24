@@ -121,10 +121,22 @@ class Grid(ESMF.Grid):
 
         staggerloc = ESMF.StaggerLoc.CENTER  # actually just integer 0
 
-        if periodic:
-            num_peri_dims = 1
-        else:
-            num_peri_dims = None
+        num_peri_dims = 1 if periodic else None
+        periodic_dim = pole_dim = None
+        # A rectilinear mesh can be stored with longitude on either axis.
+        # Keep the input indexing intact and tell ESMF which edge to wrap.
+        if (
+            periodic
+            and min(lon.shape) > 1
+            and lon[0, 0] != lon[0, -1]
+            and lat[0, 0] != lat[-1, 0]
+            # Reject ordinary curvilinear grids before scanning the full mesh.
+            and lon[0, 0] == lon[-1, 0]
+            and lat[0, 0] == lat[0, -1]
+            and np.all(lon == lon[:1, :])
+            and np.all(lat == lat[:, :1])
+        ):
+            periodic_dim, pole_dim = 1, 0
 
         # ESMPy documentation claims that if staggerloc and coord_sys are None,
         # they will be set to default values (CENTER and SPH_DEG).
@@ -135,6 +147,8 @@ class Grid(ESMF.Grid):
             staggerloc=staggerloc,
             coord_sys=ESMF.CoordSys.SPH_DEG,
             num_peri_dims=num_peri_dims,
+            periodic_dim=periodic_dim,
+            pole_dim=pole_dim,
         )
 
         # The grid object points to the underlying Fortran arrays in ESMF.
