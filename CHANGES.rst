@@ -16,6 +16,8 @@ Unreleased
   mutating buffers. The cache is not pickled and re-enables lazily;
   dask-only regridders are unaffected.
   By `Ben Mares <https://github.com/maresb>`_.
+* Conservative regridding now works with rectilinear grids in the 0-360 longitude convention that cross the 0° meridian (e.g. 359, 0, 1). Previously the conversion of the longitude bounds failed (:issue:`454`).
+  By `Suhail Khan <https://github.com/Khansuhai>`_.
 
 0.9.2 (2025-11-27)
 ------------------
