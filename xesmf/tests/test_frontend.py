@@ -1825,3 +1825,37 @@ def test_regridder_dictionary_mask():
     actual = xe.Regridder(grid, target, 'bilinear')
     expected = xe.Regridder(labeled, target, 'bilinear')
     assert_array_equal(actual.weights.data.todense(), expected.weights.data.todense())
+
+
+@pytest.mark.parametrize('descending', [False, True])
+@pytest.mark.parametrize('with_bounds', [False, True])
+def test_conservative_lon_across_seam(with_bounds, descending):
+    # GH 454, rectilinear longitudes in 0-360 crossing the 0 meridian
+    def make_grid(lon):
+        lat = np.arange(-80, 81, 20.0)
+        ds = xr.Dataset(
+            coords={
+                'lat': ('lat', lat, {'units': 'degrees_north'}),
+                'lon': ('lon', lon, {'units': 'degrees_east'}),
+            }
+        )
+        if with_bounds:
+            ds['lat_bnds'] = (('lat', 'bnds'), np.stack([lat - 10, lat + 10], axis=-1))
+            lon_bnds = np.stack([lon - 10, lon + 10], axis=-1)
+            if descending:
+                lon_bnds = lon_bnds[:, ::-1]
+            ds['lon_bnds'] = (('lon', 'bnds'), lon_bnds % 360 if lon.max() > 180 else lon_bnds)
+            ds['lat'].attrs['bounds'] = 'lat_bnds'
+            ds['lon'].attrs['bounds'] = 'lon_bnds'
+        return ds
+
+    lon = np.arange(-60, 61, 20.0)
+    if descending:
+        lon = lon[::-1]
+    ds_out = xe.util.cf_grid_2d(-45, 46, 30, -60, 61, 30)
+    data = np.random.default_rng(0).random((9, lon.size))
+
+    expected = xe.Regridder(make_grid(lon), ds_out, 'conservative')(data)
+    regridder = xe.Regridder(make_grid(lon % 360), ds_out, 'conservative')
+    np.testing.assert_allclose(regridder(data), expected)
+    assert np.all(expected > 0)

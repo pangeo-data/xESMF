@@ -146,6 +146,17 @@ def _get_lon_lat_bounds(ds):
     if 'longitude' not in ds.cf.coordinates:
         # If we are here, _get_lon_lat() didn't fail, thus we should be able to guess the coords.
         ds = ds.cf.guess_coord_axis()
+
+    # Rectilinear longitudes that wrap around within the grid (e.g. 359, 0, 1) are not monotonic.
+    # Make them continuous (359, 360, 361), as cf-xarray can't handle their bounds otherwise.
+    lon = ds.cf['longitude']
+    wraps = False
+    if lon.ndim == 1:
+        dlon = np.diff(lon)
+        wraps = not (np.all(dlon > 0) or np.all(dlon < 0)) and np.any(np.abs(dlon) > 180)
+    if wraps:
+        ds = ds.assign_coords({lon.name: lon.copy(data=np.unwrap(lon, period=360))})
+
     try:
         lon_bnds = ds.cf.get_bounds('longitude')
         lat_bnds = ds.cf.get_bounds('latitude')
@@ -160,6 +171,12 @@ def _get_lon_lat_bounds(ds):
         # Inferred bounds of cells centred on the poles extend past +/-90 degrees,
         # which corrupts the conservative weights of the polar cells. Clip them.
         lat_bnds = ds.cf.get_bounds('latitude').clip(-90, 90)
+
+    if wraps:
+        lon_bnds = lon_bnds.transpose(..., ds.cf.get_bounds_dim_name('longitude'))
+        lon_bnds = lon_bnds.copy(
+            data=np.unwrap(np.ravel(lon_bnds), period=360).reshape(lon_bnds.shape)
+        )
 
     # Convert from CF bounds to xESMF bounds.
     # order=None is because we don't want to assume the dimension order for 2D bounds.
