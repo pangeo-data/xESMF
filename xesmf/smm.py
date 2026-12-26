@@ -3,6 +3,7 @@ Sparse matrix multiplication (SMM) using scipy.sparse library.
 """
 
 import warnings
+from contextlib import nullcontext
 from pathlib import Path
 
 import numba as nb
@@ -70,22 +71,23 @@ def _parse_coords_and_values(indata, n_in, n_out):
     """
 
     if isinstance(indata, (str, Path, xr.Dataset)):
-        if not isinstance(indata, xr.Dataset):
+        if isinstance(indata, xr.Dataset):
+            dataset_context = nullcontext(indata)
+        else:
             if not Path(indata).exists():
                 raise IOError(f'Weights file not found on disk.\n{indata}')
-            ds_w = xr.open_dataset(indata)
-        else:
-            ds_w = indata
+            dataset_context = xr.open_dataset(indata)
 
-        if not {'col', 'row', 'S'}.issubset(ds_w.variables):
-            raise ValueError(
-                'Weights dataset should have variables `col`, `row` and `S` storing the indices and '
-                'values of weights.'
-            )
+        with dataset_context as ds_w:
+            if not {'col', 'row', 'S'}.issubset(ds_w.variables):
+                raise ValueError(
+                    'Weights dataset should have variables `col`, `row` and `S` storing the indices and '
+                    'values of weights.'
+                )
 
-        col = ds_w['col'].values - 1  # Python starts with 0
-        row = ds_w['row'].values - 1
-        s = ds_w['S'].values
+            col = ds_w['col'].values - 1  # Python starts with 0
+            row = ds_w['row'].values - 1
+            s = ds_w['S'].values
 
     elif isinstance(indata, dict):
         if not {'col_src', 'row_dst', 'weights'}.issubset(indata.keys()):

@@ -6,6 +6,39 @@ import xarray as xr
 import xesmf as xe
 
 
+@pytest.mark.parametrize('source', ['path', 'str', 'dataset'])
+@pytest.mark.parametrize('valid', [True, False])
+def test_read_weights_file_ownership(tmp_path, monkeypatch, request, source, valid):
+    path = tmp_path / 'weights.nc'
+    ds = xr.Dataset({'row': ('n_s', [1]), 'col': ('n_s', [2])})
+    if valid:
+        ds['S'] = ('n_s', [0.5])
+    ds.to_netcdf(path)
+
+    if source == 'dataset':
+        weights = xr.open_dataset(path)
+        request.addfinalizer(weights.close)
+    else:
+        weights = str(path) if source == 'str' else path
+
+    closed = []
+    close = xr.Dataset.close
+
+    def track_close(dataset):
+        close(dataset)
+        closed.append(dataset)
+
+    monkeypatch.setattr(xr.Dataset, 'close', track_close)
+    if valid:
+        result = xe.smm.read_weights(weights, 2, 1)
+        np.testing.assert_array_equal(result.data.todense(), [[0, 0.5]])
+    else:
+        with pytest.raises(ValueError, match='Weights dataset should have variables'):
+            xe.smm.read_weights(weights, 2, 1)
+
+    assert len(closed) == (0 if source == 'dataset' else 1)
+
+
 def test_add_nans_to_weights():
     """testing adding Nans to empty rows in sparse matrix"""
     # create input sparse matrix with one empty row (j=2)
