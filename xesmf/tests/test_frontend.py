@@ -1057,6 +1057,27 @@ def test_para_weight_gen():
     assert all(regridder_locs.w.data.data == para_regridder_locs.w.data.data)
 
 
+@pytest.mark.parametrize('method', ['bilinear', 'conservative_normed'])
+def test_para_weight_gen_input_mask(method):
+    # The mask is usually a data variable, it must be used with parallel=True as well
+    ds_src = xe.util.cf_grid_2d(0, 40, 5, 0, 40, 5)
+    mask = np.ones((8, 8))
+    mask[:, 3:] = 0
+    ds_src['mask'] = (('lat', 'lon'), mask)
+    ds_dst = xe.util.cf_grid_2d(0, 40, 10, 0, 40, 10)
+    ds_dst['data'] = xr.DataArray(np.zeros((4, 4)), dims=('lat', 'lon')).chunk(2)
+
+    regridder = xe.Regridder(ds_src, ds_dst, method, unmapped_to_nan=True)
+    para_regridder = xe.Regridder(ds_src, ds_dst, method, unmapped_to_nan=True, parallel=True)
+    np.testing.assert_array_equal(regridder.w.data.todense(), para_regridder.w.data.todense())
+
+    # Values in masked cells must not contribute to the output
+    data = xr.DataArray(np.where(mask == 1, 1.0, 1000.0), dims=('lat', 'lon'))
+    out = para_regridder(data)
+    assert out.isnull().any()
+    np.testing.assert_allclose(out.values[~np.isnan(out.values)], 1.0)
+
+
 def test_para_weight_gen_errors():
     with pytest.raises(ValueError, match='requires the output grid to have chunks'):
         xe.Regridder(ds_in, ds_out, 'conservative', parallel=True)

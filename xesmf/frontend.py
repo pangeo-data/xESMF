@@ -1707,8 +1707,8 @@ class Regridder(BaseRegridder):
             ds_in_dims_drop = set(ds_in.cf.coordinates.keys()).difference(['longitude', 'latitude'])
             ds_in = ds_in.cf.drop_dims(ds_in_dims_drop)
 
-            # Drop unnecessary vars
-            ds_in = ds_in.coords.to_dataset()
+            # Drop unnecessary vars, but keep the mask as it changes the weights
+            ds_in = ds_in.drop_vars(set(ds_in.data_vars) - {'mask'})
 
         # Ensure ds_in is not dask-backed
         ds_in = ds_in.load()
