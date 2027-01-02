@@ -34,7 +34,7 @@ a simple regridding task requires more than 10 lines of arcane code. The
 purpose of xESMF is to provide a friendlier interface to the xarray community.
 Check out this nice `tutorial <https://github.com/nawendt/esmpy-tutorial>`_
 before going to the
-`official doc <http://www.earthsystemmodeling.org/esmf_releases/last_built/esmpy_doc/html/index.html>`_.
+`official doc <https://earthsystemmodeling.org/esmpy_doc/release/latest/html/>`_.
 
 - `TempestRemap <https://github.com/ClimateGlobalChange/tempestremap>`_
   (*C++ package*)
@@ -45,7 +45,7 @@ It can also generate cubed-sphere grids on the fly
 and can be modified to support many cubed-sphere grid variations
 (`example <https://github.com/JiaweiZhuang/Tempest_for_GCHP>`_, only if you can read C++).
 
-- `SCRIP <http://oceans11.lanl.gov/trac/SCRIP>`_ (*Fortran package*)
+- `SCRIP <https://github.com/SCRIP-Project/SCRIP>`_ (*Fortran package*)
 
 An old package, once popular but **no longer maintained** (long live SCRIP).
 You should not use it now, but should know that it exists.
